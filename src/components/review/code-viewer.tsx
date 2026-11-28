@@ -6,14 +6,15 @@ import type { OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import type { Severity } from "@/lib/types";
 import { monacoLanguage } from "@/lib/languages";
+import { originLabel } from "@/lib/review-types";
 
-/** Monaco грузится только на клиенте — на сервере рендерим skeleton. */
+/** Monaco грузится только на клиенте — на сервере рисуем скелетон. */
 const MonacoEditor = dynamic(() => import("@monaco-editor/react").then((m) => m.Editor), {
   ssr: false,
   loading: () => (
-    <div className="space-y-2 p-6" aria-label="Загрузка редактора">
-      {Array.from({ length: 14 }).map((_, i) => (
-        <div key={i} className="skeleton h-3" style={{ width: `${45 + ((i * 13) % 50)}%` }} />
+    <div className="space-y-2.5 p-6" aria-label="Загрузка редактора">
+      {Array.from({ length: 16 }).map((_, i) => (
+        <div key={i} className="skeleton h-3" style={{ width: `${40 + ((i * 13) % 50)}%` }} />
       ))}
     </div>
   ),
@@ -37,16 +38,16 @@ const SEVERITY_TO_MONACO: Record<Severity, number> = {
   info: 1, // Hint
 };
 
-/** Больше маркеров за раз Monaco отрисовывает с просадкой — остальное видно в панели. */
-const MAX_RENDERED_MARKERS = 250;
+const RULER_COLOR: Record<Severity, string> = {
+  critical: "#ff7a93",
+  major: "#f2b45a",
+  minor: "#8ea6f2",
+  info: "#c9a6b6",
+};
 
-function originLabel(origin: string): string {
-  if (origin === "gigachat") return "GigaChat";
-  if (origin === "yandexgpt") return "YandexGPT";
-  if (origin === "gemini") return "Gemini";
-  if (origin === "sandbox") return "Sandbox";
-  return "Static";
-}
+/** Больше маркеров за раз Monaco рисует с просадкой — остальное видно в панели. */
+const MAX_RENDERED_MARKERS = 250;
+const THEME = "proof-film";
 
 export function CodeViewer({
   path,
@@ -71,15 +72,11 @@ export function CodeViewer({
     const model = ed?.getModel();
     if (!monaco || !ed || !model) return;
     const lineCount = model.getLineCount();
+    const clamped = current.filter((m) => m.line >= 1 && m.line <= lineCount).slice(0, MAX_RENDERED_MARKERS);
 
-    const clamped = current
-      .filter((m) => m.line >= 1 && m.line <= lineCount)
-      .slice(0, MAX_RENDERED_MARKERS);
-
-    // 1. Маркеры проблем — подчёркивание + список в Problems
     monaco.editor.setModelMarkers(
       model,
-      "syntaxray",
+      "sinteksproof",
       clamped.map((m) => {
         const endLine = Math.max(m.line, Math.min(m.endLine ?? m.line, lineCount));
         return {
@@ -89,12 +86,11 @@ export function CodeViewer({
           endColumn: model.getLineMaxColumn(endLine),
           severity: SEVERITY_TO_MONACO[m.severity],
           message: `${m.title}\n\n${m.message}${m.suggestion ? `\n\nКак исправить: ${m.suggestion}` : ""}`,
-          source: `СинтексПруф · ${originLabel(m.origin)}`,
+          source: `СинтексПруф, ${originLabel(m.origin)}`,
         };
       }),
     );
 
-    // 2. Декорации строк — glyph-полоса и фоновая подсветка
     decorationsRef.current?.clear();
     decorationsRef.current = ed.createDecorationsCollection(
       clamped.map((m) => {
@@ -106,17 +102,7 @@ export function CodeViewer({
             className: `sr-line-${m.severity}`,
             glyphMarginClassName: `sr-glyph-${m.severity}`,
             glyphMarginHoverMessage: { value: `**${m.title}**\n\n${m.message}` },
-            overviewRuler: {
-              color:
-                m.severity === "critical"
-                  ? "#ff5d7a"
-                  : m.severity === "major"
-                    ? "#ffb454"
-                    : m.severity === "minor"
-                      ? "#38d3f5"
-                      : "#8b7bff",
-              position: 4,
-            },
+            overviewRuler: { color: RULER_COLOR[m.severity], position: 4 },
           },
         };
       }),
@@ -127,29 +113,31 @@ export function CodeViewer({
     editorRef.current = ed;
     monacoRef.current = monaco as typeof import("monaco-editor");
 
-    monaco.editor.defineTheme("syntaxray-dark", {
+    monaco.editor.defineTheme(THEME, {
       base: "vs-dark",
       inherit: true,
       rules: [
-        { token: "comment", foreground: "5c6b8a", fontStyle: "italic" },
-        { token: "keyword", foreground: "8b7bff" },
-        { token: "string", foreground: "7ce9ff" },
-        { token: "number", foreground: "ffb454" },
-        { token: "type", foreground: "38d3f5" },
+        { token: "comment", foreground: "6b7388", fontStyle: "italic" },
+        { token: "keyword", foreground: "a9b8f5" },
+        { token: "string", foreground: "9fd7b8" },
+        { token: "number", foreground: "f2b45a" },
+        { token: "type", foreground: "c9a6b6" },
       ],
       colors: {
-        "editor.background": "#080b14",
-        "editor.lineHighlightBackground": "#101524",
-        "editorLineNumber.foreground": "#33405e",
-        "editorLineNumber.activeForeground": "#7ce9ff",
-        "editorGutter.background": "#080b14",
-        "editorIndentGuide.background1": "#161d2e",
-        "editor.selectionBackground": "#1e3350",
+        "editor.background": "#12141b",
+        "editor.lineHighlightBackground": "#1a1d27",
+        "editorLineNumber.foreground": "#4b5266",
+        "editorLineNumber.activeForeground": "#c8d3ff",
+        "editorGutter.background": "#12141b",
+        "editorIndentGuide.background1": "#1f2330",
+        "editor.selectionBackground": "#2b3552",
+        "editorCursor.foreground": "#c8d3ff",
+        "scrollbarSlider.background": "#d8dce61f",
+        "scrollbarSlider.hoverBackground": "#d8dce633",
       },
     });
-    monaco.editor.setTheme("syntaxray-dark");
-    // handleMount вызывается Monaco после коммита: замыкание видит
-    // актуальные пропсы этого рендера, поэтому передаём их явно.
+    monaco.editor.setTheme(THEME);
+    // handleMount вызывается после коммита: замыкание видит пропсы этого рендера.
     applyAnnotations(markers);
 
     if (activeLine) {
@@ -159,6 +147,7 @@ export function CodeViewer({
   };
 
   useEffect(() => {
+    // applyAnnotations читает только ref-ы, поэтому в зависимостях его нет.
     applyAnnotations(markers);
   }, [markers, path, content]);
 
@@ -166,20 +155,18 @@ export function CodeViewer({
     if (activeLine && editorRef.current) {
       editorRef.current.revealLineInCenter(activeLine);
       editorRef.current.setPosition({ lineNumber: activeLine, column: 1 });
-      editorRef.current.focus();
+      // Фокус не забираем: иначе горячие клавиши j/k уходят в редактор.
     }
   }, [activeLine]);
 
-  // При уходе со страницы диспоузим модель редактора: раньше каждая смена
-  // файла через `path` создавала новую Monaco-модель, старые копились
-  // в памяти и редактор со временем начинал тормозить.
+  // Освобождаем модель при уходе со страницы, чтобы не копить память.
   useEffect(
     () => () => {
       try {
         decorationsRef.current?.clear();
         editorRef.current?.getModel()?.dispose();
       } catch {
-        /* Monaco уже выгружен — нечего чистить */
+        /* Monaco уже выгружен */
       }
       editorRef.current = null;
       monacoRef.current = null;
@@ -197,18 +184,15 @@ export function CodeViewer({
       language={monacoLanguage(language)}
       value={content}
       onMount={handleMount}
-      theme="syntaxray-dark"
+      theme={THEME}
       options={{
         readOnly: true,
         domReadOnly: true,
         glyphMargin: true,
         fontSize: 13,
         lineHeight: 21,
-        fontFamily: "var(--font-mono)",
+        fontFamily: "var(--font-jetbrains), ui-monospace, Menlo, monospace",
         fontLigatures: false,
-        // Тяжёлые опции выключены осознанно: smoothScrolling и
-        // cursorSmoothCaretAnimation давали микрофризы при прокрутке
-        // больших файлов, stickyScroll — лишние пересчёты layout.
         minimap: heavy ? { enabled: false } : { enabled: true, renderCharacters: false, maxColumn: 70 },
         scrollBeyondLastLine: false,
         smoothScrolling: false,

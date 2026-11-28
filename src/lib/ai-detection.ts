@@ -36,6 +36,13 @@ export interface AIDetectionReport {
   summary: string;
   /** Уточняющие вопросы для устной защиты. */
   questions: string[];
+  /** Кода слишком мало для оценки — probability не несёт смысла. */
+  insufficient?: boolean;
+}
+
+/** Оценки нет (мало кода). Старые отчёты без флага узнаём по пустой эвристике. */
+export function isDetectionInsufficient(r: AIDetectionReport): boolean {
+  return r.insufficient === true || (r.signals.length === 0 && r.heuristicProbability === 0);
 }
 
 interface CommentInfo {
@@ -280,6 +287,7 @@ export function detectAIGeneratedCode(files: SourceFile[]): AIDetectionReport {
       signals: [],
       summary: "Слишком мало кода для стилометрической оценки (менее 15 значимых строк).",
       questions: [],
+      insufficient: true,
     };
   }
 
@@ -519,6 +527,15 @@ export function mergeWithLLMOpinion(
 ): AIDetectionReport {
   if (!llm || !Number.isFinite(llm.probability)) return base;
   const llmP = Math.max(0, Math.min(100, Math.round(llm.probability)));
+  // На коротком фрагменте эвристика молчит — показываем только мнение модели, не смешивая с нулём.
+  if (base.insufficient) {
+    return {
+      ...base,
+      llmProbability: llmP,
+      llmReasoning: llm.reasoning?.slice(0, 600) || null,
+      summary: `${base.summary} ИИ-ревьюер оценивает вероятность в ${llmP}%, но на таком объёме это слабый сигнал.`,
+    };
+  }
   const probability = Math.round(base.heuristicProbability * 0.6 + llmP * 0.4);
   const merged: AIDetectionReport = {
     ...base,

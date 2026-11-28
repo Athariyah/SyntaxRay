@@ -30,7 +30,7 @@ export interface AnalysisFinding {
   title: string;
   message: string;
   suggestion?: string | null;
-    origin: "heuristic" | "gemini" | "gigachat" | "yandexgpt" | "sandbox";
+  origin: "heuristic" | "gemini" | "gigachat" | "yandexgpt" | "openai" | "sandbox";
 }
 
 /** Результат работы песочницы (Docker) — детерминированные метрики. */

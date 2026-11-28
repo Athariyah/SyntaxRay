@@ -8,6 +8,20 @@
       "when": 1788475176840,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795896361393,
+      "tag": "0001_auth_and_ownership",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795899161176,
+      "tag": "0002_ai_connections",
+      "breakpoints": true
     }
   ]
 }

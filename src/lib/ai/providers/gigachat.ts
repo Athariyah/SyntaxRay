@@ -2,165 +2,186 @@
  * СинтексПруф — провайдер GigaChat (Сбер).
  * Документация: https://developers.sber.ru/docs/ru/gigachat/api/overview
  *
- * Аутентификация: OAuth 2.0 client credentials через ngw.devices.sberbank.ru
- *  POST https://ngw.devices.sberbank.ru:9443/api/v2/oauth
- *    Headers: Authorization: Basic base64(clientId:clientSecret), RqUID, Content-Type
- *    Body: scope=GIGACHAT_API_PERS
+ * 1. OAuth client credentials: POST {GIGACHAT_AUTH_URL}, Authorization: Basic <ключ авторизации>.
+ * 2. Чат: POST {GIGACHAT_BASE_URL}/chat/completions, Authorization: Bearer <access_token>.
  *
- * Чат: POST https://gigachat.devices.sberbank.ru/api/v1/chat/completions
+ * Серверы Сбера подписаны сертификатом НУЦ Минцифры, которому Node не доверяет
+ * по умолчанию. Варианты: NODE_EXTRA_CA_CERTS=/path/russian_trusted_root_ca.pem
+ * при запуске процесса или GIGACHAT_CA_CERT (PEM-текст) в окружении.
+ * GIGACHAT_TLS_INSECURE=1 отключает проверку — только для локальной отладки.
  */
-
-import { SINTEKSPROOF_SYSTEM_PROMPT } from "./common";
-import { buildUserPrompt, normalizeAIResponse, parseJsonBlock, type AIReview } from "./common";
+import { randomUUID } from "node:crypto";
+import { request as httpsRequest } from "node:https";
 import type { DirectAIConfig } from "@/lib/ai/direct-config";
-import type { SandboxReport, SourceFile } from "@/lib/types";
+import {
+  buildUserPrompt,
+  normalizeAIResponse,
+  parseJsonBlock,
+  ProviderError,
+  SYSTEM_PROMPT,
+  type AIReview,
+  type ProviderRequest,
+} from "./common";
 
 const cachedTokens = new Map<string, { token: string; expiresAt: number }>();
 
-function getAuthUrl(): string {
-  return process.env.GIGACHAT_AUTH_URL ?? "https://ngw.devices.sberbank.ru:9443/api/v2/oauth";
-}
-function getBaseUrl(): string {
-  return (process.env.GIGACHAT_BASE_URL ?? "https://gigachat.devices.sberbank.ru/api/v1").replace(/\/$/, "");
-}
-function getModel(config?: DirectAIConfig): string {
-  return config?.model?.trim() || process.env.GIGACHAT_MODEL || "GigaChat";
-}
-function getScope(): string {
-  return process.env.GIGACHAT_SCOPE ?? "GIGACHAT_API_PERS";
-}
+const authUrl = () => process.env.GIGACHAT_AUTH_URL?.trim() || "https://ngw.devices.sberbank.ru:9443/api/v2/oauth";
+const baseUrl = () => (process.env.GIGACHAT_BASE_URL?.trim() || "https://gigachat.devices.sberbank.ru/api/v1").replace(/\/+$/, "");
+const scope = () => process.env.GIGACHAT_SCOPE?.trim() || "GIGACHAT_API_PERS";
 
-export function isGigachatConfigured(config?: DirectAIConfig): boolean {
-  // Разовый ключ: base64 Authorization key из кабинета GigaChat или пара client_id:client_secret.
-  if (config?.apiKey && config.apiKey.length > 10) return true;
-  return Boolean(
-    (process.env.GIGACHAT_AUTH_KEY && process.env.GIGACHAT_AUTH_KEY.length > 10) ||
-      (process.env.GIGACHAT_CLIENT_ID && process.env.GIGACHAT_CLIENT_SECRET),
-  );
+export function getGigachatModelName(config?: DirectAIConfig): string {
+  return config?.model?.trim() || process.env.GIGACHAT_MODEL?.trim() || "GigaChat";
 }
 
 function buildAuthHeader(config?: DirectAIConfig): string | null {
-  const directKey = config?.apiKey?.trim();
-  if (directKey) {
-    if (/^Basic\s+/i.test(directKey)) return directKey;
-    if (directKey.includes(":")) return `Basic ${Buffer.from(directKey).toString("base64")}`;
-    return `Basic ${directKey}`;
+  const direct = config?.apiKey?.trim();
+  if (direct) {
+    if (/^Basic\s+/i.test(direct)) return direct;
+    if (direct.includes(":")) return `Basic ${Buffer.from(direct).toString("base64")}`;
+    return `Basic ${direct}`;
   }
-
-  const clientId = process.env.GIGACHAT_CLIENT_ID;
-  const clientSecret = process.env.GIGACHAT_CLIENT_SECRET;
-  const authKey = process.env.GIGACHAT_AUTH_KEY;
-  if (authKey) return `Basic ${authKey}`;
-  if (clientId && clientSecret) return `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+  const authKey = process.env.GIGACHAT_AUTH_KEY?.trim();
+  if (authKey) return `Basic ${authKey.replace(/^Basic\s+/i, "")}`;
+  const id = process.env.GIGACHAT_CLIENT_ID?.trim();
+  const secret = process.env.GIGACHAT_CLIENT_SECRET?.trim();
+  if (id && secret) return `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}`;
   return null;
 }
 
-async function getAccessToken(config?: DirectAIConfig): Promise<string | null> {
-  const scope = getScope();
+export function isGigachatConfigured(config?: DirectAIConfig): boolean {
+  return buildAuthHeader(config) !== null;
+}
+
+/** HTTP-запрос с собственными настройками TLS (через node:https), иначе обычный fetch. */
+async function call(
+  method: "GET" | "POST",
+  url: string,
+  headers: Record<string, string>,
+  body: string | undefined,
+  timeoutMs: number,
+): Promise<unknown> {
+  const ca = process.env.GIGACHAT_CA_CERT?.trim();
+  const insecure = process.env.GIGACHAT_TLS_INSECURE === "1";
+
+  if (!ca && !insecure) {
+    let res: Response;
+    try {
+      res = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(timeoutMs), cache: "no-store" });
+    } catch (error) {
+      const cause = (error as { cause?: { code?: string } })?.cause?.code;
+      const hint = cause?.includes("CERT") || cause === "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"
+        ? " (нет доверия к сертификату НУЦ Минцифры — задайте GIGACHAT_CA_CERT или NODE_EXTRA_CA_CERTS)"
+        : "";
+      throw new ProviderError("gigachat", `сеть: ${cause ?? String(error)}${hint}`);
+    }
+    const text = await res.text();
+    if (!res.ok) throw new ProviderError("gigachat", `HTTP ${res.status}: ${text.slice(0, 400)}`);
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new ProviderError("gigachat", "ответ не JSON");
+    }
+  }
+
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(
+      url,
+      {
+        method,
+        headers: body === undefined ? headers : { ...headers, "Content-Length": Buffer.byteLength(body) },
+        ...(ca ? { ca: ca.replace(/\\n/g, "\n") } : {}),
+        rejectUnauthorized: !insecure,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          if ((res.statusCode ?? 500) >= 400) {
+            reject(new ProviderError("gigachat", `HTTP ${res.statusCode}: ${text.slice(0, 400)}`));
+            return;
+          }
+          try {
+            resolve(JSON.parse(text));
+          } catch {
+            reject(new ProviderError("gigachat", "ответ не JSON"));
+          }
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new ProviderError("gigachat", "сеть: таймаут")));
+    req.on("error", (e) => reject(e instanceof ProviderError ? e : new ProviderError("gigachat", `сеть: ${e.message}`)));
+    req.end(body);
+  });
+}
+
+async function getAccessToken(authHeader: string, timeoutMs: number): Promise<string> {
+  const key = `${authHeader}:${scope()}`;
+  const cached = cachedTokens.get(key);
+  if (cached && Date.now() < cached.expiresAt - 60_000) return cached.token;
+
+  const data = (await call(
+    "POST",
+    authUrl(),
+    {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+      RqUID: randomUUID(),
+      Authorization: authHeader,
+    },
+    new URLSearchParams({ scope: scope() }).toString(),
+    Math.min(timeoutMs, 10_000),
+  )) as { access_token?: string; expires_at?: number };
+
+  if (!data.access_token) throw new ProviderError("gigachat", "OAuth не вернул access_token");
+  // expires_at у GigaChat — миллисекунды Unix-времени; по умолчанию токен живёт 30 минут.
+  const expiresAt = typeof data.expires_at === "number" && data.expires_at > Date.now() ? data.expires_at : Date.now() + 30 * 60_000;
+  cachedTokens.set(key, { token: data.access_token, expiresAt });
+  if (cachedTokens.size > 50) cachedTokens.delete(cachedTokens.keys().next().value as string);
+  return data.access_token;
+}
+
+export async function requestGigachatReview(req: ProviderRequest): Promise<AIReview> {
+  const authHeader = buildAuthHeader(req.aiConfig);
+  if (!authHeader) throw new ProviderError("gigachat", "ключ не задан");
+  const started = Date.now();
+  const token = await getAccessToken(authHeader, req.timeoutMs);
+
+  const json = (await call(
+    "POST",
+    `${baseUrl()}/chat/completions`,
+    { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${token}` },
+    JSON.stringify({
+      model: getGigachatModelName(req.aiConfig),
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        { role: "user", content: buildUserPrompt(req) },
+      ],
+      temperature: 0.25,
+      top_p: 0.9,
+      max_tokens: 8192,
+      repetition_penalty: 1,
+    }),
+    Math.max(1000, req.timeoutMs - (Date.now() - started)),
+  )) as { choices?: Array<{ message?: { content?: string } }> };
+
+  const text = json.choices?.[0]?.message?.content ?? "";
+  if (!text.trim()) throw new ProviderError("gigachat", "пустой ответ");
+  return normalizeAIResponse(parseJsonBlock(text), req.files, "gigachat");
+}
+
+/** Модели, доступные по ключу: GET /models. Заодно проверяет сам ключ. */
+export async function listGigachatModels(config: DirectAIConfig | undefined, timeoutMs: number): Promise<string[]> {
   const authHeader = buildAuthHeader(config);
-  if (!authHeader) return null;
-
-  const cacheKey = `${authHeader}:${scope}`;
-  const cachedToken = cachedTokens.get(cacheKey);
-  if (cachedToken && Date.now() < cachedToken.expiresAt - 60_000) {
-    return cachedToken.token;
-  }
-
-  const rqUid = crypto.randomUUID();
-
-  try {
-    const res = await fetch(getAuthUrl(), {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-        RqUID: rqUid,
-        Authorization: authHeader,
-      },
-      body: new URLSearchParams({ scope }).toString(),
-      // GigaChat использует самоподписанный сертификат — в Node нужно игнорировать проверку
-      // Для Vercel: используем agent с rejectUnauthorized:false через fetch? Пока пробуем без.
-    });
-
-    if (!res.ok) {
-      console.error("[gigachat] oauth HTTP", res.status, (await res.text()).slice(0, 800));
-      return null;
-    }
-    const data = (await res.json()) as { access_token?: string; expires_at?: number; expires_in?: number };
-    const token = data.access_token;
-    if (!token) return null;
-    const expiresIn = data.expires_at
-      ? data.expires_at - Date.now()
-      : (data.expires_in ?? 1800) * 1000;
-    cachedTokens.set(cacheKey, { token, expiresAt: Date.now() + expiresIn });
-    return token;
-  } catch (e) {
-    console.error("[gigachat] oauth failed", e);
-    return null;
-  }
-}
-
-export async function requestGigachatReview(params: {
-  title: string;
-  language: string;
-  files: SourceFile[];
-  sandbox: SandboxReport;
-  aiConfig?: DirectAIConfig;
-}): Promise<AIReview | null> {
-  if (!isGigachatConfigured(params.aiConfig)) return null;
-  const token = await getAccessToken(params.aiConfig);
-  if (!token) return null;
-
-  const userPrompt = buildUserPrompt(params);
-
-  const body = {
-    model: getModel(params.aiConfig),
-    messages: [
-      { role: "system", content: SINTEKSPROOF_SYSTEM_PROMPT },
-      { role: "user", content: userPrompt },
-    ],
-    temperature: 0.25,
-    top_p: 0.9,
-    max_tokens: 8192,
-    repetition_penalty: 1,
-    update_interval: 0,
-  };
-
-  const controller = new AbortController();
-  const timeoutMs = params.aiConfig?.provider && params.aiConfig.provider !== "auto" ? 45_000 : 18_000;
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${getBaseUrl()}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-
-    if (!res.ok) {
-      console.error("[gigachat] HTTP", res.status, (await res.text()).slice(0, 800));
-      return null;
-    }
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const text = json.choices?.[0]?.message?.content ?? "";
-    if (!text.trim()) return null;
-    const normalized = normalizeAIResponse(parseJsonBlock(text), params.files);
-    normalized.findings = normalized.findings.map((f) => ({ ...f, origin: "gigachat" as const }));
-    return normalized;
-  } catch (e) {
-    console.error("[gigachat] request failed", e);
-    return null;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-export function getGigachatModelName(config?: DirectAIConfig): string {
-  return getModel(config);
+  if (!authHeader) throw new ProviderError("gigachat", "ключ не задан");
+  const token = await getAccessToken(authHeader, timeoutMs);
+  const json = (await call(
+    "GET",
+    `${baseUrl()}/models`,
+    { Accept: "application/json", Authorization: `Bearer ${token}` },
+    undefined,
+    timeoutMs,
+  )) as { data?: Array<{ id?: string }> };
+  return (json.data ?? []).map((m) => m.id).filter((id): id is string => typeof id === "string");
 }

@@ -8,6 +8,7 @@
  *                  визуализируются в Monaco Editor как inline-маркеры.
  */
 import {
+  boolean,
   index,
   integer,
   jsonb,
@@ -30,7 +31,7 @@ export const submissions = pgTable(
     author: varchar("author", { length: 120 }).notNull().default("Аноним"),
     /** Учебная группа / команда — удобно для преподавателя. */
     cohort: varchar("cohort", { length: 120 }).notNull().default(""),
-    /** c | cpp | python | mixed */
+    /** Идентификатор языка из lib/languages.ts или mixed */
     language: varchar("language", { length: 24 }).notNull().default("mixed"),
     /** paste | archive | repo */
     sourceKind: varchar("source_kind", { length: 24 }).notNull().default("paste"),
@@ -49,10 +50,15 @@ export const submissions = pgTable(
     summary: text("summary"),
     /** Полный отчёт: секции, метрики, лог песочницы */
     report: jsonb("report").$type<Record<string, unknown>>(),
-    /** gemini-2.5-flash | heuristic-engine | gigachat | yandexgpt */
+    /** Модель ИИ или движок анализа, выполнивший ревью */
     engine: varchar("engine", { length: 48 }).notNull().default("heuristic-engine"),
     /** Владелец (если авторизован) */
     userId: integer("user_id").references(() => users.id, { onDelete: "set null" }),
+    /**
+     * SHA-256 от секретного токена владельца. Сам токен отдаётся автору один раз
+     * в ответе POST /api/submissions и нужен, чтобы удалить работу без входа.
+     */
+    ownerTokenHash: varchar("owner_token_hash", { length: 64 }),
     durationMs: real("duration_ms"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
@@ -97,7 +103,7 @@ export const findings = pgTable(
     title: varchar("title", { length: 240 }).notNull(),
     message: text("message").notNull(),
     suggestion: text("suggestion"),
-    /** heuristic | gemini | sandbox */
+    /** heuristic | sandbox | gemini | gigachat | yandexgpt */
     origin: varchar("origin", { length: 24 }).notNull().default("heuristic"),
   },
   (table) => [index("findings_submission_idx").on(table.submissionId)],
@@ -124,7 +130,10 @@ export const users = pgTable(
   ],
 );
 
-/** Связка пользователя с OAuth-провайдером (для поддержки нескольких провайдеров у одного пользователя). */
+/**
+ * Связка пользователя с OAuth-аккаунтом. Токены провайдера не сохраняются:
+ * они нужны один раз, чтобы прочитать профиль. Колонки оставлены для совместимости.
+ */
 export const accounts = pgTable(
   "accounts",
   {
@@ -149,7 +158,7 @@ export const accounts = pgTable(
   ],
 );
 
-/** Сессия (JWT в cookie + запись в БД для отзыва). */
+/** Зарезервировано под серверные сессии; сейчас сессия — подписанная cookie (lib/auth/jwt.ts). */
 export const sessions = pgTable(
   "sessions",
   {
@@ -163,6 +172,36 @@ export const sessions = pgTable(
   (table) => [index("sessions_user_idx").on(table.userId)],
 );
 
+/**
+ * Подключение пользователя к нейросети: провайдер, модель и зашифрованный ключ
+ * (AES-256-GCM, lib/server/secret-box.ts). В открытом виде ключ не хранится.
+ */
+export const aiConnections = pgTable(
+  "ai_connections",
+  {
+    id: serial("id").primaryKey(),
+    publicId: varchar("public_id", { length: 32 }).notNull().unique(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: varchar("name", { length: 80 }).notNull(),
+    /** gigachat | yandexgpt | gemini | openai */
+    provider: varchar("provider", { length: 24 }).notNull(),
+    model: varchar("model", { length: 160 }).notNull().default(""),
+    folderId: varchar("folder_id", { length: 160 }),
+    baseUrl: text("base_url"),
+    keyCipher: text("key_cipher"),
+    /** Последние 4 символа ключа для подписи в интерфейсе. */
+    keyHint: varchar("key_hint", { length: 8 }),
+    lastCheckOk: boolean("last_check_ok"),
+    lastCheckMessage: varchar("last_check_message", { length: 300 }),
+    lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("ai_connections_user_idx").on(table.userId)],
+);
+
 export type Submission = typeof submissions.$inferSelect;
 export type NewSubmission = typeof submissions.$inferInsert;
 export type ReviewFile = typeof reviewFiles.$inferSelect;
@@ -173,3 +212,4 @@ export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
 export type Account = typeof accounts.$inferSelect;
 export type Session = typeof sessions.$inferSelect;
+export type AIConnection = typeof aiConnections.$inferSelect;

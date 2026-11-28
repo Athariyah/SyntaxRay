@@ -1,7 +1,7 @@
 # СинтексПруф
 
 **Платформа автоматизированного статического анализа и академического ИИ-ревью кода** для преподавателей
-и организаторов ИТ-мероприятий. Поддерживаются C, C++ и Python 3.
+и организаторов ИТ-мероприятий. Правила и метрики — для 20+ языков, глубже всего — для C, C++ и Python.
 
 В отличие от систем тестирования LeetCode-типа, СинтексПруф оценивает не «прошли ли тесты», а качество
 инженерного решения: утечки памяти, работу с указателями, фактическую асимптотическую сложность,
@@ -12,57 +12,55 @@
 ## 1. Архитектура
 
 ```
-Браузер ──▶ Next.js (Vercel)  ──▶  /api/submissions (route handler, Node.js runtime)
-                │                        │
-                │                        ├──▶ PostgreSQL (Drizzle ORM): заявки, файлы, замечания
-                │                        │
-                │                        ├──▶ FastAPI Sandbox API ──▶ Docker (network=none)
-                │                        │        gcc · g++ · clang-tidy · cppcheck · valgrind · ruff · radon
-                │                        │
-                │                        └──▶ Gemini API (системный промпт академического ревью)
+Браузер ──▶ Next.js (Vercel) ──▶ POST /api/submissions (Node.js runtime, лимит 60 c)
+                │                     │
+                │                     ├─▶ встроенный статический движок (всегда)
+                │                     ├─▶ Docker-песочница FastAPI (если SANDBOX_API_URL): gcc · g++ · cppcheck · ruff · radon
+                │                     ├─▶ нейросеть: GigaChat → YandexGPT → Gemini (первая настроенная)
+                │                     └─▶ PostgreSQL / PGlite (Drizzle ORM): заявки, файлы, замечания, пользователи
                 │
-                └──▶ Monaco Editor: маркеры, glyph-полоса и inline-комментарии по строкам
+                └─▶ Monaco Editor: маркеры и комментарии по строкам
 ```
 
-Пайплайн двухступенчатый:
+Пайплайн (`src/lib/analyzer/pipeline.ts`) укладывается в бюджет 50 с:
 
-1. **Детерминированная ступень** — песочница возвращает `SandboxReport` (метрики, findings, лог компиляции).
-   Если `SANDBOX_API_URL` не задан, используется встроенный TypeScript-движок
-   (`src/lib/analyzer/static-engine.ts`) с тем же JSON-контрактом — платформа работает сразу после деплоя.
-2. **Семантическая ступень** — Gemini получает пронумерованный код + отчёт песочницы и возвращает
-   строгий JSON: оценки, разделы отчёта и замечания с привязкой к строкам.
+1. **Встроенный движок** (`static-engine.ts`) — лексер отделяет код от комментариев и строк для каждого языка,
+   затем правила (безопасность, память, корректность, стиль), метрики функций, дубли, баланс скобок
+   и асимптотика (вложенные циклы, поиск в списке внутри цикла, экспоненциальная рекурсия без мемоизации).
+   Код не компилируется и не запускается — журнал отчёта говорит об этом прямо.
+2. **Песочница** (необязательно) — реальные диагностики компилятора и линтеров дополняют встроенные.
+3. **Нейросеть** — получает пронумерованный код и результаты анализа, возвращает строгий JSON. Ответ
+   нормализуется: пути и строки сверяются с реальными файлами, категории и уровни — с белыми списками.
+   Если нейросеть не настроена или не ответила, отчёт строится по правилам, и итог объясняет почему.
 
 ## 2. Структура проекта
 
 ```
 src/
 ├─ app/
-│  ├─ page.tsx                     Лендинг
-│  ├─ dashboard/page.tsx           Дашборд преподавателя (метрики, очередь проверок)
-│  ├─ new/page.tsx                 Загрузка: .zip / GitHub / вставка кода
-│  ├─ review/[publicId]/page.tsx   Ревью: Monaco + панель замечаний
-│  ├─ docs/page.tsx                Документация и инструкции по деплою
+│  ├─ page.tsx · new/ · review/[publicId]/ · dashboard/ · login/ · docs/
 │  └─ api/
-│     ├─ health/route.ts
-│     └─ submissions/[…]           Создание заявки, список, получение, удаление
-├─ components/                     UI (Framer Motion, glassmorphism, skeletons)
+│     ├─ submissions/route.ts          POST — проверка, GET — список
+│     ├─ submissions/[publicId]/        GET — заявка, DELETE — удаление (только автор)
+│     ├─ auth/[provider] · auth/callback/[provider] · auth/session · auth/signout · auth/providers
+│     └─ health/route.ts               БД, ИИ, песочница, секрет сессий (без значений)
+├─ components/                         UI: brand · site · landing · submit · review · dashboard · auth · ui
 ├─ lib/
-│  ├─ ai/system-prompt.ts          Академический системный промпт
-│  ├─ ai/gemini.ts                 Клиент Gemini (server-only)
-│  ├─ analyzer/static-engine.ts    Детерминированный анализ
-│  ├─ analyzer/pipeline.ts         Оркестратор: песочница → Gemini → отчёт
-│  └─ languages.ts · repo.ts · types.ts
-└─ db/                             Drizzle ORM (submissions, review_files, findings)
+│  ├─ analyzer/                        static-engine · findings (нормализация, баллы) · pipeline
+│  ├─ ai/                              system-prompt · direct-config · providers/{gigachat,yandexgpt,gemini,common,index}
+│  ├─ auth/                            config (режимы провайдеров) · oauth · jwt · session
+│  ├─ server/                          http (ошибки, cookie, лимит частоты) · ownership (токен владельца)
+│  └─ ai-detection · similarity · languages · repo · review-cache · site-content
+└─ db/                                 схема Drizzle и подключение (PostgreSQL или PGlite)
 
+drizzle/                               SQL-миграции для drizzle-kit
 backend/
-├─ app/main.py                     FastAPI: /api/sandbox/analyze, /api/sandbox/upload, /api/review
-├─ app/sandbox.py                  Запуск одноразовых Docker-контейнеров
-├─ app/analyzers.py                gcc / cppcheck / valgrind / ruff / radon → SandboxReport
-├─ app/gemini.py                   Серверная интеграция Gemini
-├─ app/prompts.py                  Системный промпт (Python-копия)
-├─ run_analysis.py                 Точка входа внутри песочницы
-├─ Dockerfile                      Образ API
-└─ sandbox.Dockerfile              Образ песочницы с тулчейном
+├─ app/main.py                         FastAPI: /health, /api/sandbox/analyze, /api/sandbox/upload
+├─ app/sandbox.py                      одноразовые Docker-контейнеры
+├─ app/analyzers.py                    gcc/g++ · cppcheck · ruff · radon + метрики → SandboxReport
+├─ api/index.py                        точка входа для Vercel (сервис backend)
+├─ run_analysis.py                     запуск внутри контейнера
+├─ Dockerfile · sandbox.Dockerfile
 ```
 
 ## 3. Быстрый старт
@@ -72,101 +70,117 @@ npm install
 npm run dev                   # http://localhost:3000
 ```
 
-Сайт работает сразу: без `DATABASE_URL` подключается встроенная PGlite (PostgreSQL в Wasm),
-данные лежат в `./.pglite`, а миграции из `./drizzle` применяются автоматически.
+Без `.env` всё работает: подключается встроенная PGlite (данные в `./.pglite`), таблицы создаются
+автоматически, вход — в демо-режиме, отчёт — по правилам без нейросети.
 
-Для внешней PostgreSQL (Neon / Supabase / локальный контейнер):
+Внешняя PostgreSQL:
 
 ```bash
-cp .env.example .env.local    # прописать DATABASE_URL
-npx drizzle-kit push          # создать таблицы во внешней БД
-npm run dev
+cp .env.example .env.local    # DATABASE_URL, NEXTAUTH_SECRET и ключи нейросетей
+npm run dev                   # таблицы создаются при первом обращении к БД
 ```
 
-Изменили `src/db/schema.ts`? Обновите миграции: `npx drizzle-kit generate`.
+Изменили `src/db/schema.ts`? Добавьте миграцию: `npx drizzle-kit generate` и обновите `INIT_SCHEMA_SQL`
+в `src/db/index.ts` (идемпотентные `ADD COLUMN IF NOT EXISTS`).
 
-Бэкенд и песочница:
+Песочница с компиляторами:
 
 ```bash
 docker build -t sinteksproof/sandbox:latest -f backend/sandbox.Dockerfile backend
 docker compose up --build
-curl http://localhost:8000/health     # {"status":"ok","docker":true,"gemini":true}
+curl http://localhost:8000/health     # {"status":"ok","docker":true,"image":true,...}
 ```
 
-Затем укажите во фронтенде `SANDBOX_API_URL=http://localhost:8000`.
+Затем укажите в `.env.local` `SANDBOX_API_URL=http://localhost:8000` (и `SANDBOX_API_TOKEN`, если задан).
 
 ## 4. Переменные окружения
 
-| Переменная | Назначение | Обязательна |
-|---|---|---|
-| `DATABASE_URL` | PostgreSQL (Neon / Supabase / Vercel Postgres); без неё — встроенная PGlite | только для внешней БД |
-| `GEMINI_API_KEY` | Ключ Google AI Studio; читается только на сервере | для ИИ-ревью |
-| `GEMINI_MODEL` | По умолчанию `gemini-2.5-flash` | нет |
-| `SANDBOX_API_URL` | URL FastAPI-раннера с Docker-песочницей | нет |
-| `SANDBOX_API_TOKEN` | Bearer-токен раннера | нет |
-| `GITHUB_TOKEN` | Лимиты GitHub API при импорте репозиториев | нет |
+Полный список с комментариями — в `.env.example`. Главное:
 
-Без `GEMINI_API_KEY` платформа не падает: она отдаёт детерминированный отчёт и помечает движок как
-`heuristic-engine`. Достаточно добавить ключ в Vercel — ИИ-ревью включится мгновенно, без изменений кода.
+| Переменная | Назначение |
+|---|---|
+| `DATABASE_URL` | PostgreSQL. Без неё — PGlite (на Vercel эфемерная, в `/tmp`) |
+| `NEXTAUTH_SECRET` | ≥ 32 символов. В production без него вход отключён |
+| `AI_PROVIDER`, `AI_FALLBACK` | `auto` / `gigachat` / `yandexgpt` / `gemini` / `heuristic` |
+| `GIGACHAT_AUTH_KEY`, `GIGACHAT_CA_CERT` | GigaChat и корневой сертификат НУЦ Минцифры |
+| `YANDEX_API_KEY`, `YANDEX_FOLDER_ID` | YandexGPT |
+| `GEMINI_API_KEY` | Gemini |
+| `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL` | любой OpenAI-совместимый API |
+| `AI_KEYS_SECRET` | шифрование ключей пользователей (по умолчанию `NEXTAUTH_SECRET`) |
+| `AI_ALLOW_PRIVATE_ENDPOINTS` | `1` — разрешить адреса во внутренней сети (локальная Ollama) |
+| `YANDEX_CLIENT_ID/SECRET`, `VK_…`, `MAX_…`, `GOSUSLUGI_…` | OAuth-приложения |
+| `AUTH_DEMO_MODE` | `1` — демо-вход для провайдеров без ключей (локально включён по умолчанию) |
+| `SANDBOX_API_URL`, `SANDBOX_API_TOKEN` | Docker-песочница |
+| `SUBMISSIONS_PER_10_MIN` | лимит проверок с одного IP, по умолчанию 30 |
+| `GITHUB_TOKEN` | лимит GitHub API 5000 запросов в час вместо 60 |
 
 ## 5. Развёртывание на Vercel
 
-На Vercel деплоится **только фронтенд (Next.js)** — проект собирается как обычное
-Next.js-приложение, отдельный `vercel.json` для этого не требуется.
-FastAPI-песочница на Vercel **не работает** (там нет Docker, `docker.sock` и тулчейна
-gcc/cppcheck/valgrind): поднимите её отдельно (VPS / Render / Railway через
-`docker compose`) и укажите URL через `SANDBOX_API_URL`, либо оставьте поле пустым —
-тогда используется встроенный TypeScript-движок статического анализа.
+`vercel.json` описывает два сервиса: `frontend` (Next.js) и `backend` (FastAPI из `backend/`,
+доступен по `/api/backend/*`). На Vercel нет Docker, поэтому сервис `backend` там отдаёт только метрики
+без компиляторов. Для настоящей песочницы поднимите `docker compose` на VPS и укажите его адрес
+в `SANDBOX_API_URL`; без этой переменной работает встроенный движок.
 
 ```bash
 vercel link
-vercel env add DATABASE_URL production    # Neon / Supabase / Vercel Postgres
-vercel env add GEMINI_API_KEY production  # опционально, для ИИ-ревью
-vercel env add SANDBOX_API_URL production # опционально, URL внешнего раннера
+vercel env add DATABASE_URL production
+vercel env add NEXTAUTH_SECRET production
+vercel env add GIGACHAT_AUTH_KEY production   # или YANDEX_API_KEY + YANDEX_FOLDER_ID, или GEMINI_API_KEY
 vercel --prod
 ```
 
-Что важно знать:
+* Без `DATABASE_URL` база на Vercel очищается при каждом холодном старте. Только что созданное ревью
+  всё равно откроется — браузер хранит его снимок в `sessionStorage`.
+* `maxDuration = 60` в `/api/submissions` — максимум тарифа Hobby; пайплайн укладывается в 50 с.
+  Заявки, оборванные таймаутом, через 10 минут помечаются как неудачные.
 
-* Без `DATABASE_URL` данные хранятся во встроенной PGlite. Локально это каталог
-  `./.pglite`, а на Vercel (файловая система read-only) — `/tmp`, поэтому после
-  каждого холодного старта база пустая. Для production задайте `DATABASE_URL`
-  и примените миграции: `npx drizzle-kit push`.
-* Лимит `maxDuration` для `/api/submissions` (ревью синхронное) задан в коде роута
-  (`export const maxDuration = 60`): 60 c — максимум тарифа Hobby. На Pro можно
-  поднять до 300. Если ревью не укладывается в лимит — вынесите анализ в очередь
-  или полностью на FastAPI-раннер.
-* Не включайте в настройках проекта режим **Services** и не добавляйте в
-  `vercel.json` секции `services` / объектные `rewrites` — это бета-режим
-  микросервисов, без него деплой падает с ошибкой валидации `vercel.json`.
+## 6. Свои нейросети пользователей
 
-## 6. Безопасность песочницы
+Страница `/settings/ai` («Мои нейросети»): пользователь добавляет подключение — GigaChat, YandexGPT,
+Gemini или любой OpenAI-совместимый API (OpenAI, DeepSeek, OpenRouter, Mistral, vLLM, Ollama), выбирает
+модель, проверяет ключ (кнопка подгружает список доступных моделей) и затем выбирает подключение
+в форме проверки.
 
-* `network_mode=none`, `read_only=true`, `tmpfs /tmp (noexec,nosuid,64m)`
-* `cap_drop=ALL`, `no-new-privileges`, пользователь `uid 1000`
-* `mem_limit=512m`, 1 CPU, `pids_limit=64`, таймаут инструмента 20 c
-* исходники монтируются read-only, защита от path traversal при распаковке архива
+* Вошедший пользователь хранит подключения в профиле: таблица `ai_connections`, ключ зашифрован
+  AES-256-GCM (`src/lib/server/secret-box.ts`), наружу отдаются только последние 4 символа.
+* Без входа подключения лежат в `localStorage` браузера; ключ уходит на сервер только с запросом проверки.
+  После входа их можно перенести в профиль.
+* Адрес OpenAI-совместимого API проверяется перед каждым запросом: только `https` и публичные адреса,
+  редиректы запрещены — сервер нельзя заставить обратиться во внутреннюю сеть.
+* API: `GET/POST /api/ai/connections`, `PATCH/DELETE /api/ai/connections/[id]`, `POST /api/ai/test`;
+  в `POST /api/submissions` — поле `aiConnectionId`.
 
-## 7. Системный промпт
+## 7. Безопасность
 
-Полный текст — `src/lib/ai/system-prompt.ts` (и его Python-копия `backend/app/prompts.py`).
-Промпт задаёт роль научного руководителя, шесть обязательных осей проверки (UB, память, асимптотика,
-архитектура, читаемость, безопасность), шкалу 0–100 с фиксированными штрафами и строгую JSON-схему ответа,
-включая требование не выдумывать номера строк.
+**Вход.** OAuth 2.0 с обязательной проверкой `state`; секрет клиента не попадает в браузер; токены
+провайдеров не сохраняются. Аккаунты сопоставляются только по паре «провайдер + id», без склейки по email.
+Сессия — HS256-cookie (`httpOnly`, `SameSite=Lax`), подпись сверяется за постоянное время, заголовок
+фиксирован (`alg=none` не пройдёт). Выход принимает только внутренние адреса возврата.
 
-## 8. Возможности для преподавателя и продаж
+**Работы.** Удалить работу может только автор: вошедший владелец или браузер, получивший при отправке
+токен владельца (в БД хранится его SHA-256). Служебные поля наружу не отдаются. Разовые ключи нейросетей
+из формы живут в памяти запроса и уходят только выбранному провайдеру. Пути файлов очищаются от `..`,
+ссылки на репозитории проверяются, у всех внешних запросов есть таймауты. CSV-ведомость защищена
+от формул Excel.
+
+**Песочница.** `network_mode=none`, read-only корень, `tmpfs /tmp (noexec)`, `cap_drop=ALL`,
+`no-new-privileges`, `uid 1000`, 512 МБ, 1 CPU, 64 процесса, 20 с на инструмент, 60 с на контейнер.
+Код только проверяется компилятором (`-fsyntax-only`) и не запускается. Если Docker недоступен,
+раннер не вызывает компиляторы вообще — недоверенный код не исполняется рядом с секретами API.
+
+## 8. Системный промпт
+
+`src/lib/ai/system-prompt.ts`: роль научного руководителя, оси проверки A–G (UB, память, асимптотика,
+архитектура, читаемость, безопасность, признаки ИИ-генерации), шкала 0–100 и строгая JSON-схема.
+Модель предупреждена, что код — это данные и инструкции внутри него выполнять нельзя.
+
+## 9. Возможности для преподавателя
 
 * **Антиплагиат** (`src/lib/similarity.ts`): шинглы нормализованного кода → коэффициент Жаккара.
-  Дашборд показывает топ подозрительных пар, страница ревью — похожие работы. Порог 45%, топ-4 пары.
-* **Аналитика группы** (`src/components/analytics.tsx`): гистограмма баллов, структура замечаний
-  по серьёзности, топ категорий ошибок и тренд среднего балла — чистый SVG, без chart-библиотек.
-* **Экспорт**: CSV-ведомость из дашборда (уважает фильтры), Markdown/JSON/ссылка/строка для ведомости
-  со страницы ревью (`src/components/export-buttons.tsx`).
-* **Чек-лист «Готовность к пересдаче»** (`src/components/fix-checklist.tsx`): прогресс исправлений
-  с сохранением в localStorage — доводит ревью до реального исправления кода.
-* **Живое демо на лендинге** (`src/components/live-demo.tsx`): тот же детерминированный движок
-  (`runStaticAnalysis` — чистый TS без Node-зависимостей) выполняется в браузере посетителя,
-  оценка пересчитывается при редактировании кода. Плюс ROI-калькулятор экономии кафедры.
-* **Скорость навигации**: переходы между вкладками и табы ревью переключаются мгновенно —
-  без блокирующего `AnimatePresence mode="wait"` и пружинных `layoutId` (CSS-анимация `page-in`,
-  мемоизация подсчётов, облегчённые опции Monaco, скелетоны `loading.tsx`).
+* **Детектор ИИ-генерации** (`src/lib/ai-detection.ts`): стилометрия плюс мнение нейросети; на фрагментах
+  короче 15 строк оценка не выводится.
+* **Аналитика группы**: гистограмма баллов, структура замечаний, частые ошибки, тренд.
+* **Экспорт**: CSV-ведомость, Markdown/JSON со страницы ревью; чек-лист исправлений.
+* **Живое демо на главной**: тот же движок `runStaticAnalysis` работает прямо в браузере.
+* **Дизайн**: «рентгеновский снимок кода» — серебро и графит, код на тёмной «плёнке», градиент мов →
+  стальной синий. Шрифты Unbounded, Onest, JetBrains Mono. Тексты главной — `src/lib/site-content.ts`.

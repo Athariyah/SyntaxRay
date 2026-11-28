@@ -1,23 +1,24 @@
 # ─────────────────────────────────────────────────────────────
-# SyntaxRay — локальная инфраструктура.
+# СинтексПруф — локальная инфраструктура.
 #
-#   docker build -t syntaxray/sandbox:latest -f backend/sandbox.Dockerfile backend
-#   docker compose up --build
+#   docker build -t sinteksproof/sandbox:latest -f backend/sandbox.Dockerfile backend
+#   docker compose up --build                       # БД + раннер песочницы
+#   docker compose --profile local-web up --build   # + веб-приложение в контейнере
 #
-# Фронтенд (Next.js) при этом можно запускать как локально (npm run dev),
-# так и на Vercel — достаточно указать SANDBOX_API_URL на этот раннер.
+# Веб-приложение можно запускать и локально (npm run dev) или на Vercel:
+# достаточно указать SANDBOX_API_URL на раннер и тот же SANDBOX_API_TOKEN.
 # ─────────────────────────────────────────────────────────────
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: syntaxray-db
+    container_name: sinteksproof-db
     restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: syntaxray
+      POSTGRES_DB: sinteksproof
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -30,46 +31,49 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: syntaxray-api
+    container_name: sinteksproof-sandbox-api
     restart: unless-stopped
     environment:
-      # Ключ подставляется из .env хоста и НИКОГДА не попадает в образ
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
-      SANDBOX_IMAGE: syntaxray/sandbox:latest
+      SANDBOX_IMAGE: sinteksproof/sandbox:latest
       SANDBOX_API_TOKEN: ${SANDBOX_API_TOKEN:-}
       SANDBOX_MEM_LIMIT: 512m
-      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      SANDBOX_TIMEOUT: "60"
+      # Каталог исходников должен совпадать на хосте и в контейнере:
+      # песочница монтирует его через docker.sock хоста.
+      SANDBOX_WORKDIR: /tmp/sinteksproof
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
-      # Docker-in-Docker: API поднимает одноразовые контейнеры песочницы.
-      # В production используйте отдельный сокет-прокси с ограниченными правами.
       - /var/run/docker.sock:/var/run/docker.sock
-    depends_on:
-      postgres:
-        condition: service_healthy
+      - /tmp/sinteksproof:/tmp/sinteksproof
 
-  # Опционально: фронтенд в контейнере (в production он живёт на Vercel)
+  # Веб-приложение в контейнере (в production оно обычно на Vercel).
   web:
     image: node:22-alpine
-    container_name: syntaxray-web
+    container_name: sinteksproof-web
     profiles: ["local-web"]
     working_dir: /app
-    command: sh -c "npm install && npm run dev -- --hostname 0.0.0.0"
+    command: sh -c "npm ci && npm run dev -- --hostname 0.0.0.0"
     environment:
-      DATABASE_URL: postgres://postgres:postgres@postgres:5432/syntaxray
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/sinteksproof
       SANDBOX_API_URL: http://api:8000
       SANDBOX_API_TOKEN: ${SANDBOX_API_TOKEN:-}
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GIGACHAT_AUTH_KEY: ${GIGACHAT_AUTH_KEY:-}
+      YANDEX_API_KEY: ${YANDEX_API_KEY:-}
+      YANDEX_FOLDER_ID: ${YANDEX_FOLDER_ID:-}
     ports:
       - "3000:3000"
     volumes:
       - .:/app
       - /app/node_modules
     depends_on:
-      - api
-      - postgres
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_started
 
 volumes:
   pgdata:

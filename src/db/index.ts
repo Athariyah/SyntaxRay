@@ -8,7 +8,7 @@ import { Pool } from "pg";
  * Двухрежимное:
  *  - задан `DATABASE_URL` → production-путь, PostgreSQL (Neon / Supabase / Vercel Postgres);
  *  - `DATABASE_URL` не задан → встроенная PGlite (PostgreSQL в Wasm),
- *    таблицы инициализируются автоматически при первом обращении.
+ *    таблицы создаются автоматически при первом обращении (INIT_SCHEMA_SQL).
  *    Локально данные лежат в каталоге `.pglite/`.
  *
  * На Vercel: файловая система серверных функций read-only,
@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS submissions (
   report jsonb,
   engine varchar(48) DEFAULT 'heuristic-engine' NOT NULL,
   user_id integer REFERENCES users(id) ON DELETE set null,
+  owner_token_hash varchar(64),
   duration_ms real,
   created_at timestamp with time zone DEFAULT now() NOT NULL,
   completed_at timestamp with time zone
@@ -108,18 +109,33 @@ CREATE TABLE IF NOT EXISTS findings (
   origin varchar(24) DEFAULT 'heuristic' NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS ai_connections (
+  id serial PRIMARY KEY NOT NULL,
+  public_id varchar(32) NOT NULL UNIQUE,
+  user_id integer NOT NULL REFERENCES users(id) ON DELETE cascade,
+  name varchar(80) NOT NULL,
+  provider varchar(24) NOT NULL,
+  model varchar(160) DEFAULT '' NOT NULL,
+  folder_id varchar(160),
+  base_url text,
+  key_cipher text,
+  key_hint varchar(8),
+  last_check_ok boolean,
+  last_check_message varchar(300),
+  last_checked_at timestamp with time zone,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ai_connections_user_idx ON ai_connections(user_id);
+
+-- Догоняющие миграции для БД, созданных старыми версиями (идемпотентны).
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS user_id integer REFERENCES users(id) ON DELETE set null;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS owner_token_hash varchar(64);
+
 CREATE INDEX IF NOT EXISTS findings_submission_idx ON findings(submission_id);
 CREATE INDEX IF NOT EXISTS review_files_submission_idx ON review_files(submission_id);
 CREATE INDEX IF NOT EXISTS submissions_created_at_idx ON submissions(created_at);
 CREATE INDEX IF NOT EXISTS submissions_user_idx ON submissions(user_id);
-
--- Миграция для существующих БД (добавит колонку если таблицы уже созданы)
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='submissions' AND column_name='user_id') THEN
-    ALTER TABLE submissions ADD COLUMN user_id integer REFERENCES users(id) ON DELETE set null;
-    CREATE INDEX IF NOT EXISTS submissions_user_idx ON submissions(user_id);
-  END IF;
-END $$;
 `;
 
 function isLocalPostgres(url: string): boolean {
@@ -233,9 +249,16 @@ export function getDb(): Promise<Db> {
   if (globalForDb.__syntaxRayDb) {
     return Promise.resolve(globalForDb.__syntaxRayDb);
   }
-  globalForDb.__syntaxRayDbPromise ??= createDb().then((database) => {
-    globalForDb.__syntaxRayDb = database;
-    return database;
-  });
+  globalForDb.__syntaxRayDbPromise ??= createDb().then(
+    (database) => {
+      globalForDb.__syntaxRayDb = database;
+      return database;
+    },
+    (error: unknown) => {
+      // Не кешируем неудачу: следующий запрос попробует подключиться заново.
+      globalForDb.__syntaxRayDbPromise = undefined;
+      throw error;
+    },
+  );
   return globalForDb.__syntaxRayDbPromise;
 }

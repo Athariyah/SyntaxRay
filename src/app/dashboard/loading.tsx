@@ -1,24 +1,22 @@
-/** Скелетон дашборда — вкладка «подгружается» визуально сразу. */
+/** Скелетон дашборда — страница отзывается сразу, пока идёт запрос к БД. */
 export default function DashboardLoading() {
   return (
-    <div className="mx-auto max-w-7xl px-6 py-12" aria-label="Загрузка дашборда">
-      <div className="skeleton h-9 w-72" />
-      <div className="skeleton mt-3 h-4 w-96" />
-      <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <div className="mx-auto max-w-[1240px] px-5 pt-10 sm:px-8 sm:pt-14" aria-busy="true" aria-label="Загрузка дашборда">
+      <div className="skeleton h-12 w-64" />
+      <div className="skeleton mt-4 h-5 w-96 max-w-full" />
+      <div className="mt-10 grid grid-cols-2 gap-2 lg:grid-cols-4">
         {Array.from({ length: 4 }).map((_, i) => (
-          <div key={i} className="glass rounded-2xl p-5">
-            <div className="skeleton h-3 w-24" />
-            <div className="skeleton mt-3 h-9 w-16" />
-          </div>
+          <div key={i} className="skeleton h-32" />
         ))}
       </div>
-      <div className="glass mt-8 space-y-0 overflow-hidden rounded-2xl">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <div key={i} className="border-b border-white/5 px-5 py-4 last:border-0">
-            <div className="skeleton h-4 w-1/3" />
-            <div className="skeleton mt-2 h-3 w-1/2" />
-          </div>
+      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+        {Array.from({ length: 3 }).map((_, i) => (
+          <div key={i} className="skeleton h-64" />
         ))}
+      </div>
+      <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_380px]">
+        <div className="skeleton h-96" />
+        <div className="skeleton h-64" />
       </div>
     </div>
   );

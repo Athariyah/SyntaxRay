@@ -2,98 +2,68 @@
  * СинтексПруф — провайдер YandexGPT (Yandex Cloud Foundation Models).
  * Документация: https://yandex.cloud/ru/docs/foundation-models/concepts/yandexgpt/
  *
- * Endpoint: POST https://llm.api.cloud.yandex.net/foundationModels/v1/completion
- * Auth: Api-Key <YANDEX_API_KEY> + x-folder-id
+ * POST https://llm.api.cloud.yandex.net/foundationModels/v1/completion
+ * Authorization: Api-Key <ключ>, x-folder-id: <каталог>.
  */
-
-import { SINTEKSPROOF_SYSTEM_PROMPT } from "./common";
-import { buildUserPrompt, normalizeAIResponse, parseJsonBlock, type AIReview } from "./common";
 import type { DirectAIConfig } from "@/lib/ai/direct-config";
-import type { SandboxReport, SourceFile } from "@/lib/types";
+import {
+  buildUserPrompt,
+  normalizeAIResponse,
+  parseJsonBlock,
+  postJson,
+  ProviderError,
+  SYSTEM_PROMPT,
+  type AIReview,
+  type ProviderRequest,
+} from "./common";
 
-function getModel(config?: DirectAIConfig): string {
-  return config?.model?.trim() || process.env.YANDEXGPT_MODEL || "yandexgpt";
-}
-function getFolderId(config?: DirectAIConfig): string | undefined {
-  return config?.folderId?.trim() || process.env.YANDEX_FOLDER_ID?.trim();
-}
-function getApiKey(config?: DirectAIConfig): string | undefined {
-  return config?.apiKey?.trim() || process.env.YANDEX_API_KEY?.trim() || process.env.YANDEXGPT_API_KEY?.trim();
+const ENDPOINT = "https://llm.api.cloud.yandex.net/foundationModels/v1/completion";
+
+const model = (c?: DirectAIConfig) => c?.model?.trim() || process.env.YANDEXGPT_MODEL?.trim() || "yandexgpt";
+const folderId = (c?: DirectAIConfig) => c?.folderId?.trim() || process.env.YANDEX_FOLDER_ID?.trim() || undefined;
+const apiKey = (c?: DirectAIConfig) =>
+  c?.apiKey?.trim() || process.env.YANDEX_API_KEY?.trim() || process.env.YANDEXGPT_API_KEY?.trim() || undefined;
+
+/** Полный modelUri: gpt://<folder>/<model>/latest или заданный напрямую. */
+function modelUri(c?: DirectAIConfig): string | null {
+  const m = model(c);
+  if (m.startsWith("gpt://")) return m;
+  const folder = folderId(c);
+  return folder ? `gpt://${folder}/${m}/latest` : null;
 }
 
 export function isYandexGPTConfigured(config?: DirectAIConfig): boolean {
-  const model = getModel(config);
-  return Boolean(getApiKey(config) && (getFolderId(config) || model.startsWith("gpt://")));
-}
-
-export async function requestYandexGPTReview(params: {
-  title: string;
-  language: string;
-  files: SourceFile[];
-  sandbox: SandboxReport;
-  aiConfig?: DirectAIConfig;
-}): Promise<AIReview | null> {
-  const apiKey = getApiKey(params.aiConfig);
-  const folderId = getFolderId(params.aiConfig);
-  const model = getModel(params.aiConfig);
-  if (!apiKey || (!folderId && !model.startsWith("gpt://"))) return null;
-
-  const modelUri = model.startsWith("gpt://") ? model : `gpt://${folderId}/${model}/latest`;
-  const userPrompt = buildUserPrompt(params);
-
-  const body = {
-    modelUri,
-    completionOptions: {
-      stream: false,
-      temperature: 0.25,
-      maxTokens: "8192",
-    },
-    messages: [
-      { role: "system", text: SINTEKSPROOF_SYSTEM_PROMPT },
-      { role: "user", text: userPrompt },
-    ],
-  };
-
-  const controller = new AbortController();
-  const timeoutMs = params.aiConfig?.provider && params.aiConfig.provider !== "auto" ? 45_000 : 18_000;
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      Authorization: `Api-Key ${apiKey}`,
-    };
-    if (folderId) headers["x-folder-id"] = folderId;
-    const res = await fetch("https://llm.api.cloud.yandex.net/foundationModels/v1/completion", {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-
-    if (!res.ok) {
-      console.error("[yandexgpt] HTTP", res.status, (await res.text()).slice(0, 800));
-      return null;
-    }
-    const json = (await res.json()) as {
-      result?: {
-        alternatives?: Array<{ message?: { text?: string } }>;
-      };
-    };
-    const text = json.result?.alternatives?.[0]?.message?.text ?? "";
-    if (!text.trim()) return null;
-    const normalized = normalizeAIResponse(parseJsonBlock(text), params.files);
-    normalized.findings = normalized.findings.map((f) => ({ ...f, origin: "yandexgpt" as const }));
-    return normalized;
-  } catch (e) {
-    console.error("[yandexgpt] request failed", e);
-    return null;
-  } finally {
-    clearTimeout(timeout);
-  }
+  return Boolean(apiKey(config) && modelUri(config));
 }
 
 export function getYandexGPTModelName(config?: DirectAIConfig): string {
-  const model = getModel(config);
-  if (model.startsWith("gpt://")) return model.replace(/^gpt:\/\//, "yandexgpt://");
-  return `yandexgpt://${getFolderId(config) ?? "folder"}/${model}`;
+  const uri = modelUri(config);
+  return uri ? uri.replace(/^gpt:\/\/[^/]+\//, "yandexgpt/") : `yandexgpt/${model(config)}`;
+}
+
+export async function requestYandexGPTReview(req: ProviderRequest): Promise<AIReview> {
+  const key = apiKey(req.aiConfig);
+  const uri = modelUri(req.aiConfig);
+  if (!key || !uri) throw new ProviderError("yandexgpt", "не заданы ключ и Folder ID");
+
+  const headers: Record<string, string> = { "Content-Type": "application/json", Authorization: `Api-Key ${key}` };
+  const folder = folderId(req.aiConfig) ?? /^gpt:\/\/([^/]+)\//.exec(uri)?.[1];
+  if (folder) headers["x-folder-id"] = folder;
+
+  const json = (await postJson("yandexgpt", ENDPOINT, {
+    headers,
+    timeoutMs: req.timeoutMs,
+    body: JSON.stringify({
+      modelUri: uri,
+      completionOptions: { stream: false, temperature: 0.25, maxTokens: "8000" },
+      messages: [
+        { role: "system", text: SYSTEM_PROMPT },
+        { role: "user", text: buildUserPrompt(req) },
+      ],
+    }),
+  })) as { result?: { alternatives?: Array<{ message?: { text?: string } }> } };
+
+  const text = json.result?.alternatives?.[0]?.message?.text ?? "";
+  if (!text.trim()) throw new ProviderError("yandexgpt", "пустой ответ");
+  return normalizeAIResponse(parseJsonBlock(text), req.files, "yandexgpt");
 }

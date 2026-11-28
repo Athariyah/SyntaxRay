@@ -1,26 +1,19 @@
 # ─────────────────────────────────────────────────────────────
-# Образ FastAPI-раннера SyntaxRay.
-# Сам API не компилирует пользовательский код: он лишь оркестрирует
-# одноразовые контейнеры песочницы через смонтированный docker.sock.
+# Образ API-раннера СинтексПруф.
+# Сам API не компилирует пользовательский код: он запускает одноразовые
+# контейнеры песочницы через смонтированный docker.sock (см. docker-compose.yml).
 # ─────────────────────────────────────────────────────────────
-FROM python:3.12-slim AS base
+FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
 WORKDIR /srv
-
-# Минимальный тулчейн на случай fallback-анализа без Docker
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        gcc g++ cppcheck valgrind \
-    && rm -rf /var/lib/apt/lists/*
-
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt && pip install --no-cache-dir ruff radon
+RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
-COPY run_analysis.py ./run_analysis.py
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \

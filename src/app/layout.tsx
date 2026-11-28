@@ -1,35 +1,67 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
-import { SiteHeader } from "@/components/site-header";
-import { PageTransition } from "@/components/page-transition";
+import { JetBrains_Mono, Onest, Unbounded } from "next/font/google";
+import { SiteHeader } from "@/components/site/site-header";
+import { SiteFooter } from "@/components/site/site-footer";
+import { PageTransition } from "@/components/site/page-transition";
 import "./globals.css";
 
+// Широкий гротеск для заголовков — перекликается с вытянутым
+// словесным знаком из презентации.
+const unbounded = Unbounded({
+  subsets: ["latin", "cyrillic"],
+  weight: "variable",
+  variable: "--font-unbounded",
+  display: "swap",
+});
+
+// Современный русский гротеск для текста и интерфейса.
+const onest = Onest({
+  subsets: ["latin", "cyrillic"],
+  weight: "variable",
+  variable: "--font-onest",
+  display: "swap",
+});
+
+// Моноширинный — только для кода и формул сложности.
+const jetbrains = JetBrains_Mono({
+  subsets: ["latin", "cyrillic"],
+  weight: "variable",
+  variable: "--font-jetbrains",
+  display: "swap",
+});
+
 export const metadata: Metadata = {
-  title: "СинтексПруф — автоматизированное академическое ревью кода",
-  description:
-    "СинтексПруф — платформа статического анализа и ИИ-ревью кода на C, C++ и Python с поддержкой российских нейросетей (YandexGPT, Gigachat, GigaChat). Вход через Яндекс, VK, MAX, Госуслуги.",
-  icons: {
-    icon: "/icon.svg",
-    shortcut: "/icon.svg",
-    apple: "/icon.svg",
+  title: {
+    default: "СинтексПруф — анализ и ИИ-ревью программного кода",
+    template: "%s — СинтексПруф",
   },
+  description:
+    "Платформа автоматизированного анализа и ИИ-ревью программного кода: проверка алгоритмов, контроль происхождения кода и безопасности. YandexGPT и GigaChat, песочница Docker, вход через Госуслуги, Яндекс и VK.",
+};
+
+export const viewport: Viewport = {
+  themeColor: "#eceef3",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="ru" suppressHydrationWarning>
-      <body className="grid-backdrop font-sans antialiased selection:bg-ray-400/30">
+    <html
+      lang="ru"
+      className={`${unbounded.variable} ${onest.variable} ${jetbrains.variable}`}
+      suppressHydrationWarning
+    >
+      <body className="antialiased">
+        <a
+          href="#content"
+          className="sr-only z-[100] rounded-full bg-ink px-4 py-2 text-sm text-white focus:not-sr-only focus:fixed focus:left-4 focus:top-4"
+        >
+          Перейти к содержимому
+        </a>
         <div className="relative z-10 flex min-h-screen flex-col">
           <SiteHeader />
           <PageTransition>{children}</PageTransition>
-          <footer className="border-t border-white/5 px-6 py-8 text-xs text-slate-500">
-            <div className="mx-auto flex max-w-7xl flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <span>
-                СинтексПруф · статический анализ + YandexGPT · Gigachat · песочница Docker (network=none)
-              </span>
-              <span className="font-mono text-slate-600">C · C++ · Python 3</span>
-            </div>
-          </footer>
+          <SiteFooter />
         </div>
       </body>
     </html>
